@@ -30,10 +30,18 @@ COMMIT="$(git rev-parse HEAD)"
 SHORT="${COMMIT:0:9}"
 echo "Upstream commit: $COMMIT"
 
-echo "=== Configure (KSU defconfig) ==="
+echo "=== Configure (KSU defconfig + OPlus fragment) ==="
 rm -rf "$OUT"
-make "${MAKE_ARGS[@]}" vendor/kona-perf_defconfig
+mkdir -p "$OUT"
+scripts/kconfig/merge_config.sh -m -O "$OUT" \
+  arch/arm64/configs/vendor/kona-perf_defconfig \
+  arch/arm64/configs/vendor/oplus.config
+make "${MAKE_ARGS[@]}" olddefconfig
 cp "$OUT/.config" "$DIST/config-KSU.txt"
+grep -q '^CONFIG_OPLUS_SM8250_CHARGER=y$' "$DIST/config-KSU.txt" || {
+  echo "ERROR: OPlus config fragment was not merged" >&2
+  exit 1
+}
 
 echo "=== Build KSU Image ==="
 make "${MAKE_ARGS[@]}" -j"$(nproc)" Image
