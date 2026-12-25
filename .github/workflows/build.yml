@@ -1,0 +1,110 @@
+name: Build Singularity UPSTREAM kernel
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Check out CI repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          echo "Disk before cleanup:"
+          df -h /
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/local/share/powershell \
+            /usr/share/swift \
+            /usr/lib/jvm \
+            /opt/microsoft 2>/dev/null || true
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          echo "Disk after cleanup:"
+          df -h /
+
+      - name: Add swap space
+        run: |
+          sudo fallocate -l 8G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=8192
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev libncurses-dev \
+            zstd xz-utils cpio kmod rsync zip unzip curl ca-certificates \
+            python3 python-is-python3 perl gcc-aarch64-linux-gnu
+          df -h /
+
+      - name: Download AOSP Clang 22.0.2 (r596125)
+        run: |
+          mkdir -p "$RUNNER_TEMP/clang"
+          cd "$RUNNER_TEMP"
+          time curl -fsSL --retry 5 --retry-delay 5 \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main-kernel-2026/clang-r596125.tar.gz" \
+            -o clang-r596125.tar.gz
+          ls -lh clang-r596125.tar.gz
+          tar -xzf clang-r596125.tar.gz -C "$RUNNER_TEMP/clang"
+          echo "$RUNNER_TEMP/clang/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/clang/bin/clang" --version
+          "$RUNNER_TEMP/clang/bin/ld.lld" --version
+
+      - name: Clone upstream Singularity kernel
+        run: |
+          export GIT_TERMINAL_PROMPT=0
+          git clone --depth 1 --branch plasma --single-branch \
+            --recurse-submodules --shallow-submodules \
+            https://github.com/The-Anomalist/Singularity-UPSTREAM.git upstream
+          cd upstream
+          git log -1 --format='%H %ad %s' --date=iso
+          git submodule status
+
+      - name: Build kernel, DTBs, DTBO and AnyKernel zip
+        run: bash scripts/build.sh
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: singularity-unified-build
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 6
+
+      - name: Write job summary
+        if: always()
+        run: |
+          {
+            echo "## Singularity UPSTREAM cloud build"
+            if [ -f dist/build-info.txt ]; then
+              echo '```'
+              cat dist/build-info.txt
+              echo '```'
+              echo '### Payloads'
+              ls -lh dist | sed 's/^/    /'
+              if [ -f dist/SHA256SUMS ]; then
+                echo '### SHA256SUMS'
+                echo '```'
+                cat dist/SHA256SUMS
+                echo '```'
+              fi
+            else
+              echo "Build did not produce dist/build-info.txt; check the build log above."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
